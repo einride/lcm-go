@@ -123,17 +123,22 @@ func (t *Transmitter) Transmit(ctx context.Context, channel string, data []byte)
 	t.msg.Channel = channel
 	t.msg.SequenceNumber = t.sequenceNumber
 	t.sequenceNumber++
+	deadline, _ := ctx.Deadline()
+	if err := t.conn.SetWriteDeadline(deadline); err != nil {
+		return fmt.Errorf("transmit to LCM: %w", err)
+	}
 	n, err := t.msg.marshal(t.payloadBuf[:])
 	if err != nil {
 		return fmt.Errorf("transmit to LCM: %w", err)
 	}
+	return t.transmitDatagram(n)
+}
+
+// transmitDatagram transmits the first n bytes of the payload buffer to all addresses.
+func (t *Transmitter) transmitDatagram(n int) error {
 	for i := range t.messageBuf {
 		t.messageBuf[i].Buffers[0] = t.payloadBuf[:n]
 		t.messageBuf[i].N = n
-	}
-	deadline, _ := ctx.Deadline()
-	if err := t.conn.SetWriteDeadline(deadline); err != nil {
-		return fmt.Errorf("transmit to LCM: %w", err)
 	}
 	// fast-path: transmit to single address
 	if len(t.messageBuf) == 1 {

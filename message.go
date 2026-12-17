@@ -44,12 +44,17 @@ type Message struct {
 	Data           []byte
 }
 
+// rawChannel returns the channel with its params, as transmitted.
+func (m *Message) rawChannel() string {
+	if m.Params == "" {
+		return m.Channel
+	}
+	return m.Channel + "?" + m.Params
+}
+
 // marshal an LCM message.
 func (m *Message) marshal(b []byte) (int, error) {
-	rawChannel := m.Channel
-	if m.Params != "" {
-		rawChannel += "?" + m.Params
-	}
+	rawChannel := m.rawChannel()
 	cLen := len(rawChannel)
 	if cLen > lengthOfLongestChannel {
 		return 0, fmt.Errorf("channel too long: %v bytes", len(m.Channel))
