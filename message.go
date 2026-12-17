@@ -52,6 +52,15 @@ func (m *Message) rawChannel() string {
 	return m.Channel + "?" + m.Params
 }
 
+// payloadSize returns the length in bytes of the raw channel, its null byte and the data.
+func (m *Message) payloadSize() int {
+	n := len(m.Channel) + 1 + len(m.Data)
+	if m.Params != "" {
+		n += 1 + len(m.Params)
+	}
+	return n
+}
+
 // marshal an LCM message.
 func (m *Message) marshal(b []byte) (int, error) {
 	rawChannel := m.rawChannel()

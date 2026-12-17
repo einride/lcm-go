@@ -66,8 +66,20 @@ use BPF filters to only receive messages from those channels from the kernel.
 However, since there is a limit of 255 instructions on BPF filters, if there are
 too many channels, it will fallback and listening to everything.
 
-## Notable missing features
+Only the first fragment of a fragmented message carries the channel, so the
+filters let all later fragments through. The receiver drops those whose first
+fragment it did not receive.
 
 ### Fragmented messages
 
-This library currently does not support fragmented messages.
+Messages too large for a single UDP datagram are split into fragments when
+transmitted and reassembled when received, following the
+[LCM UDP multicast protocol](https://lcm-proj.github.io/lcm/content/udp-multicast-protocol.html).
+
+A message is lost if any of its fragments is lost, so receivers of large
+messages may need a larger kernel read buffer, see `WithReceiveBufferSize` and
+`net.core.rmem_max`.
+
+Incomplete messages are buffered up to 16 MiB and 1000 messages in total, the
+same as in the LCM reference implementation. Beyond that, the least recently
+updated message is dropped. Received messages larger than 16 MiB are dropped.

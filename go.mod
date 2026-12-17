@@ -5,6 +5,7 @@ go 1.24.0
 toolchain go1.24.1
 
 require (
+	github.com/google/go-cmp v0.7.0
 	github.com/pierrec/lz4/v4 v4.1.25
 	golang.org/x/net v0.49.0
 	golang.org/x/sync v0.19.0
@@ -12,10 +13,7 @@ require (
 	gotest.tools/v3 v3.5.2
 )
 
-require (
-	github.com/google/go-cmp v0.7.0 // indirect
-	golang.org/x/sys v0.40.0 // indirect
-)
+require golang.org/x/sys v0.40.0 // indirect
 
 // Version has been removed from GitHub
 retract (

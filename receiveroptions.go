@@ -31,8 +31,8 @@ func defaultReceiverOptions() *receiverOptions {
 	return &receiverOptions{
 		batchSize:       5,
 		port:            DefaultPort,
-		bufferSizeBytes: 2097152,              // 2MB (from the LCM documentation)
-		bpfProgram:      shortMessageFilter(), // TODO: add support for fragmented messages
+		bufferSizeBytes: 2097152, // 2MB (from the LCM documentation)
+		bpfProgram:      messageFilter(),
 	}
 }
 
@@ -73,7 +73,7 @@ func WithReceiveBPF(program []bpf.Instruction) ReceiverOption {
 
 func WithReceiveProtos(msgs ...proto.Message) ReceiverOption {
 	return func(o *receiverOptions) {
-		o.bpfProgram = shortProtoMessageFilter(msgs...)
+		o.bpfProgram = protoMessageFilter(msgs...)
 		o.protos = msgs
 	}
 }

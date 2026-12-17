@@ -127,11 +127,28 @@ func (t *Transmitter) Transmit(ctx context.Context, channel string, data []byte)
 	if err := t.conn.SetWriteDeadline(deadline); err != nil {
 		return fmt.Errorf("transmit to LCM: %w", err)
 	}
+	if t.msg.payloadSize() > lengthOfLargestPayload {
+		return t.transmitFragments()
+	}
 	n, err := t.msg.marshal(t.payloadBuf[:])
 	if err != nil {
 		return fmt.Errorf("transmit to LCM: %w", err)
 	}
 	return t.transmitDatagram(n)
+}
+
+// transmitFragments transmits the current message as fragments, one datagram each.
+func (t *Transmitter) transmitFragments() error {
+	fragments, err := t.msg.fragments()
+	if err != nil {
+		return fmt.Errorf("transmit to LCM: %w", err)
+	}
+	for i := range fragments {
+		if err := t.transmitDatagram(fragments[i].marshal(t.payloadBuf[:])); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // transmitDatagram transmits the first n bytes of the payload buffer to all addresses.

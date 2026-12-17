@@ -9,23 +9,27 @@ import (
 
 // indexOfUDPPayload is the first byte index of the payload in a UDP packet.
 const (
-	indexOfUDPPayload = 8
-	offsetHeaderMagic = indexOfUDPPayload + indexOfHeaderMagic
-	offsetChannel     = indexOfUDPPayload + indexOfChannel
+	indexOfUDPPayload    = 8
+	offsetHeaderMagic    = indexOfUDPPayload + indexOfHeaderMagic
+	offsetChannel        = indexOfUDPPayload + indexOfChannel
+	offsetFragmentNumber = indexOfUDPPayload + indexOfFragmentNumber
 )
 
-// shortMessageFilter accepts only LCM short messages.
-func shortMessageFilter() []bpf.Instruction {
+// messageFilter accepts only LCM short messages and fragments.
+func messageFilter() []bpf.Instruction {
 	return []bpf.Instruction{
 		bpf.LoadAbsolute{Off: offsetHeaderMagic, Size: 4},
-		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: shortMessageMagic, SkipTrue: 1},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: shortMessageMagic, SkipTrue: 1},
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: fragmentMessageMagic, SkipTrue: 1},
 		bpf.RetConstant{Val: lengthOfLargestUDPMessage},
 		bpf.RetConstant{Val: 0},
 	}
 }
 
-// shortMessageChannelFilter accepts LCM short messages where the channel equals any of the specified channels.
-func shortMessageChannelFilter(channels ...string) []bpf.Instruction {
+// messageChannelFilter accepts LCM messages where the channel equals any of the specified channels.
+//
+// Only the first fragment of a message carries the channel, so all later fragments are accepted.
+func messageChannelFilter(channels ...string) []bpf.Instruction {
 	const (
 		jumpNextChannelPlaceholder = 255 - iota
 		jumpRejectPlaceholder
@@ -33,12 +37,20 @@ func shortMessageChannelFilter(channels ...string) []bpf.Instruction {
 		estimatedInstructionsPerChannel = 30
 	)
 	program := make([]bpf.Instruction, 0, estimatedInstructionsPerChannel*len(channels))
-	// accept only short messages
+	// accept short messages and fragments, with X as the channel offset relative to a short message
+	fragmentChecks := []bpf.Instruction{
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: fragmentMessageMagic, SkipTrue: jumpRejectPlaceholder},
+		bpf.LoadAbsolute{Off: offsetFragmentNumber, Size: lengthOfFragmentNumber},
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: 0, SkipTrue: jumpAcceptPlaceholder},
+		bpf.LoadConstant{Dst: bpf.RegX, Val: indexOfFragmentPayload - indexOfChannel},
+	}
 	program = append(
 		program,
+		bpf.LoadConstant{Dst: bpf.RegX, Val: 0},
 		bpf.LoadAbsolute{Off: offsetHeaderMagic, Size: 4},
-		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: shortMessageMagic, SkipTrue: jumpRejectPlaceholder},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: shortMessageMagic, SkipTrue: uint8(len(fragmentChecks))},
 	)
+	program = append(program, fragmentChecks...)
 	// check for each channel, accept if any matches
 	for _, channel := range channels {
 		remaining := []byte(channel)
@@ -46,7 +58,7 @@ func shortMessageChannelFilter(channels ...string) []bpf.Instruction {
 		for ; len(remaining) >= 4; i += 4 {
 			program = append(
 				program,
-				bpf.LoadAbsolute{Off: offsetChannel + i, Size: 4},
+				bpf.LoadIndirect{Off: offsetChannel + i, Size: 4},
 				bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: binary.BigEndian.Uint32(remaining), SkipTrue: jumpNextChannelPlaceholder},
 			)
 			remaining = remaining[4:]
@@ -63,7 +75,7 @@ func shortMessageChannelFilter(channels ...string) []bpf.Instruction {
 		case 3:
 			val, size = uint32(remaining[2])<<8|uint32(remaining[1])<<16|uint32(remaining[0])<<24, 4
 		}
-		program = append(program, bpf.LoadAbsolute{Off: offsetChannel + i, Size: size})
+		program = append(program, bpf.LoadIndirect{Off: offsetChannel + i, Size: size})
 		if len(remaining) == 2 {
 			// When this happens we actually read 1 byte into the payload. So a packet with no payload
 			// will be rejected too. But why would you do that?
@@ -99,7 +111,7 @@ func shortMessageChannelFilter(channels ...string) []bpf.Instruction {
 				instr.SkipTrue = offset - i - 1
 				program[i] = instr
 			}
-		case bpf.LoadAbsolute:
+		case bpf.LoadIndirect:
 			// Each channel matching starts with a load of the first byte, uint16 or uint32 in channel.
 			// If it's not, it's not the start of the channel name
 			if instr.Off == offsetChannel {
@@ -110,11 +122,11 @@ func shortMessageChannelFilter(channels ...string) []bpf.Instruction {
 	return program
 }
 
-// shortProtoMessageFilter accepts LCM short messages where the channel equals any of the proto message names.
-func shortProtoMessageFilter(msgs ...proto.Message) []bpf.Instruction {
+// protoMessageFilter accepts LCM messages where the channel equals any of the proto message names.
+func protoMessageFilter(msgs ...proto.Message) []bpf.Instruction {
 	channels := make([]string, len(msgs))
 	for i, msg := range msgs {
 		channels[i] = string(msg.ProtoReflect().Descriptor().FullName())
 	}
-	return shortMessageChannelFilter(channels...)
+	return messageChannelFilter(channels...)
 }

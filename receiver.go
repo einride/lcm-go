@@ -109,6 +109,8 @@ type Receiver struct {
 	messageBufSize  int
 	messageBufIndex int
 	currMessage     Message
+	currFragment    fragment
+	reassembler     reassembler
 	dstAddr         net.IP
 	srcAddr         net.IP
 	ifIndex         int
@@ -122,25 +124,14 @@ type Receiver struct {
 // Receive blocks until a message arrives, ctx is canceled, or its deadline expires.
 func (r *Receiver) Receive(ctx context.Context) error {
 	r.protoMessage = nil
-	if r.messageBufIndex >= r.messageBufSize {
-		r.messageBufIndex = 0
-		n, err := r.read(ctx)
+	for {
+		complete, err := r.receiveDatagram(ctx)
 		if err != nil {
 			return err
 		}
-		r.messageBufSize = n
-	}
-	curr := r.messageBuf[r.messageBufIndex]
-	r.messageBufIndex++
-	var cm ipv4.ControlMessage
-	if err := cm.Parse(curr.OOB[:curr.NN]); err != nil {
-		return fmt.Errorf("receive on LCM: %w", err)
-	}
-	r.srcAddr = cm.Src
-	r.dstAddr = cm.Dst
-	r.ifIndex = cm.IfIndex
-	if err := r.currMessage.unmarshal(curr.Buffers[0][:curr.N]); err != nil {
-		return fmt.Errorf("receive on LCM: %w", err)
+		if complete {
+			break
+		}
 	}
 	params := strings.Split(r.currMessage.Params, "&")
 	if len(params) > 1 {
@@ -154,6 +145,43 @@ func (r *Receiver) Receive(ctx context.Context) error {
 		r.currMessage.Data = data
 	}
 	return nil
+}
+
+// receiveDatagram receives a datagram and reports whether it completed a message.
+func (r *Receiver) receiveDatagram(ctx context.Context) (bool, error) {
+	if r.messageBufIndex >= r.messageBufSize {
+		r.messageBufIndex = 0
+		n, err := r.read(ctx)
+		if err != nil {
+			return false, err
+		}
+		r.messageBufSize = n
+	}
+	curr := r.messageBuf[r.messageBufIndex]
+	r.messageBufIndex++
+	var cm ipv4.ControlMessage
+	if err := cm.Parse(curr.OOB[:curr.NN]); err != nil {
+		return false, fmt.Errorf("receive on LCM: %w", err)
+	}
+	r.srcAddr = cm.Src
+	r.dstAddr = cm.Dst
+	r.ifIndex = cm.IfIndex
+	data := curr.Buffers[0][:curr.N]
+	if !isFragment(data) {
+		if err := r.currMessage.unmarshal(data); err != nil {
+			return false, fmt.Errorf("receive on LCM: %w", err)
+		}
+		return true, nil
+	}
+	if err := r.currFragment.unmarshal(data); err != nil {
+		return false, fmt.Errorf("receive on LCM: %w", err)
+	}
+	message, ok := r.reassembler.add(newFragmentSource(curr.Addr, cm.Dst), &r.currFragment)
+	if !ok {
+		return false, nil
+	}
+	r.currMessage = message
+	return true, nil
 }
 
 func (r *Receiver) read(ctx context.Context) (int, error) {

@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 	"gotest.tools/v3/assert"
 )
 
@@ -364,6 +365,103 @@ func TestLCM_ProtoTransmitter_ProtoReceiver(t *testing.T) {
 		assert.Equal(t, "google.protobuf.Duration", rx.Message().Channel)
 		assert.DeepEqual(t, &durationpb.Duration{Seconds: 1, Nanos: 2}, rx.ProtoMessage(), protocmp.Transform())
 	})
+}
+
+func TestLCM_OneTransmitter_OneReceiver_Fragmented(t *testing.T) {
+	// setup
+	const testTimeout = 1 * time.Second
+	ip := net.IPv4(239, 0, 0, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	freePort := getFreePort(t)
+	ifi := getInterface(t)
+	rx, err := ListenMulticastUDP(
+		ctx,
+		WithReceiveInterface(ifi.Name),
+		WithReceivePort(freePort),
+		WithReceiveAddress(ip),
+	)
+	assert.NilError(t, err)
+	defer func() {
+		assert.NilError(t, rx.Close())
+	}()
+	tx, err := DialMulticastUDP(
+		ctx,
+		WithTransmitInterface(ifi.Name),
+		WithTransmitAddress(&net.UDPAddr{IP: ip, Port: freePort}),
+	)
+	assert.NilError(t, err)
+	defer func() {
+		assert.NilError(t, tx.Close())
+	}()
+	data := make([]byte, 2*lengthOfLargestPayload)
+	for i := range data {
+		data[i] = byte(i)
+	}
+	// when the receiver receives
+	var g errgroup.Group
+	g.Go(func() error {
+		return rx.Receive(ctx)
+	})
+	// and the transmitter transmits a message too large for a single datagram
+	assert.NilError(t, tx.Transmit(ctx, "large", data))
+	// then the receiver should receive the transmitted message
+	assert.NilError(t, g.Wait())
+	assert.Equal(t, "large", rx.Message().Channel)
+	assert.DeepEqual(t, data, rx.Message().Data)
+}
+
+func TestLCM_ProtoTransmitter_ProtoReceiver_Fragmented(t *testing.T) {
+	// setup
+	const testTimeout = 1 * time.Second
+	ip := net.IPv4(239, 0, 0, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	freePort := getFreePort(t)
+	ifi := getInterface(t)
+	rx, err := ListenMulticastUDP(
+		ctx,
+		WithReceiveInterface(ifi.Name),
+		WithReceivePort(freePort),
+		WithReceiveAddress(ip),
+		WithReceiveProtos(&wrapperspb.BytesValue{}),
+	)
+	assert.NilError(t, err)
+	defer func() {
+		assert.NilError(t, rx.Close())
+	}()
+	tx, err := DialMulticastUDP(
+		ctx,
+		WithTransmitInterface(ifi.Name),
+		WithTransmitAddress(&net.UDPAddr{IP: ip, Port: freePort}),
+	)
+	assert.NilError(t, err)
+	defer func() {
+		assert.NilError(t, tx.Close())
+	}()
+	ignored := &wrapperspb.StringValue{Value: strings.Repeat("a", lengthOfLargestPayload)}
+	data := make([]byte, lengthOfLargestPayload)
+	for i := range data {
+		data[i] = byte(i)
+	}
+	expected := &wrapperspb.BytesValue{Value: data}
+	// when the receiver receives
+	var g errgroup.Group
+	g.Go(func() error {
+		for rx.ProtoMessage() == nil {
+			if err := rx.ReceiveProto(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	// and the transmitter transmits a large message on a channel the receiver doesn't listen to
+	assert.NilError(t, tx.TransmitProto(ctx, ignored))
+	// and then a large message on a channel the receiver listens to
+	assert.NilError(t, tx.TransmitProto(ctx, expected))
+	// then the receiver should receive the second message
+	assert.NilError(t, g.Wait())
+	assert.DeepEqual(t, expected, rx.ProtoMessage(), protocmp.Transform())
 }
 
 func getInterface(t *testing.T) *net.Interface {
